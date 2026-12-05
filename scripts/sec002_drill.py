@@ -126,6 +126,28 @@ def request(opener, url, *, method="GET", payload=None, headers=None, status=200
     return json.loads(data) if decode else data
 
 
+def check_http_boundary(stand):
+    probe = """
+import sys
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+method, path = sys.argv[1:]
+try:
+    with urlopen(Request("http://127.0.0.1:8000" + path, method=method), timeout=10) as response:
+        status = response.status
+except HTTPError as error:
+    status = error.code
+assert status == 404, (method, path, status)
+"""
+    for service, method, path in (
+        ("api", "PUT", "/api/uploads/00000000-0000-0000-0000-000000000000/content"),
+        ("upload", "GET", "/api/auth/session"),
+    ):
+        stand.run("exec", "-T", service, "python", "-c", probe, method, path)
+    print("Direct HTTP route isolation (both backends rejected cross-component paths): PASS", flush=True)
+
+
 def exercise(stand, username, *, existing=None):
     base = stand.origin
     opener = existing or build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
@@ -163,7 +185,7 @@ def exercise(stand, username, *, existing=None):
     return opener, video
 
 
-def backup_restore(source, targets, path, context):
+def backup_restore(source, targets, path, context, video):
     environments = {**HOST_ENV, "DOCKER_CONTEXT": context}
     for target, suffix in targets:
         relative = path / suffix
@@ -182,7 +204,11 @@ def backup_restore(source, targets, path, context):
         value = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
         assert value.get("format_version", 1) == (2 if suffix == "v2" else 1)
         target.check("acl")
-        print(json.dumps({"restore": suffix, "status": "PASS"}), flush=True)
+        subprocess.run([*base, "open"], check=True, cwd=REPO, env=environments, timeout=900)
+        playlist = request(build_opener(ProxyHandler({})),
+                           target.origin + "/media/" + video + "/master.m3u8", decode=False)
+        assert playlist.startswith(b"#EXTM3U")
+        print(json.dumps({"restore": suffix, "public_playlist_after_open": True, "status": "PASS"}), flush=True)
 
 
 def gate(context):
@@ -260,7 +286,8 @@ def main():
             clean.prepare()
             print(clean.check("acl").decode().strip(), flush=True)
             clean.start()
-            print(clean.run("exec", "-T", "upload", "apk", "info", "-v", "ffmpeg", "coreutils").decode().strip(),
+            check_http_boundary(clean)
+            print(clean.run("exec", "-T", "upload", "apk", "list", "--installed", "ffmpeg", "coreutils").decode().strip(),
                   flush=True)
             _, video = exercise(clean, "sec002-clean")
             fixture = (REPO / "scripts/check_sec002_webhook.py").read_bytes()
@@ -270,12 +297,12 @@ def main():
                                 "collect_metrics", extra_files=(REPO / "compose.observability.yaml",))
             assert b'vidharbor_backend_up{backend="postgres"} 1.0' in metrics
             print("Fresh install: PASS", flush=True)
-            backup_restore(clean, [(restore_v2, "v2")], path, args.context)
+            backup_restore(clean, [(restore_v2, "v2")], path, args.context, video)
 
             migrated.compose = legacy_compose
             migrated.start()
             prior_session, prior_video = exercise(migrated, "sec002-prior")
-            backup_restore(migrated, [(restore_v1, "v1")], path, args.context)
+            backup_restore(migrated, [(restore_v1, "v1")], path, args.context, prior_video)
             migrated.compose = current_compose
             # S08 has fenced all previous writers before creating the restored copy.
             before = migrated.fingerprint()
@@ -302,15 +329,21 @@ def main():
             migrated.compose = legacy_compose
             migrated.run("up", "-d", "--build", "--no-deps", "--wait", "--wait-timeout", "180",
                          "api", "upload", "worker", "relay", "cleanup", "web", extra_files=(override,))
-            exercise(migrated, "sec002-rollback")
+            rollback_session, rollback_video = exercise(migrated, "sec002-rollback")
+            migrated.run("stop", "web", "api", "upload", "worker", "relay", "cleanup", extra_files=(override,))
+            # The operator uses the new Compose definition even while the old
+            # application was running. The database and its volume are shared.
+            migrated.compose = current_compose
             changed = migrated.fingerprint()
             assert changed["auth_user"]["rows"] == before["auth_user"]["rows"] + 1
-            migrated.run("stop", "web", "api", "upload", "worker", "relay", "cleanup", extra_files=(override,))
-            migrated.compose = current_compose
             migrated.policy("compat-off")
-            migrated.check("compat-revoked")
+            print(migrated.check("compat-revoked").decode().strip(), flush=True)
             assert migrated.fingerprint() == changed
             migrated.check("acl")
+            migrated.start()
+            for session, video in ((prior_session, prior_video), (rollback_session, rollback_video)):
+                playlist = request(session, migrated.origin + "/media/" + video + "/master.m3u8", decode=False)
+                assert playlist.startswith(b"#EXTM3U")
             print("Rollback and data preservation: PASS", flush=True)
         finally:
             for stand in (restore_v2, restore_v1, migrated, clean):
