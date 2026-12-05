@@ -190,27 +190,72 @@ def gate(context):
         raise SystemExit("An isolated Linux Docker Engine is required")
 
 
+def archive_tree(path, revision, test_apk_packages):
+    path.mkdir()
+    archived = subprocess.check_output(["git", "-C", str(REPO), "archive", revision])
+    with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
+        archive.extractall(path, filter="data")
+    if test_apk_packages:
+        dockerfile = path / "api/Dockerfile"
+        text = dockerfile.read_text(encoding="utf-8")
+        pinned = "apk add --no-cache ffmpeg=8.1.3-r0 coreutils=9.11-r0"
+        if text.count(pinned) != 1:
+            raise RuntimeError("Expected exactly one FFmpeg/coreutils install in the archived Dockerfile")
+        dockerfile.write_text(text.replace(pinned, "apk add --no-cache ffmpeg coreutils"), encoding="utf-8")
+    return path / "compose.yaml"
+
+
+def django_regression(root, compose, context):
+    stand = Stand(root, "django", compose, context)
+    try:
+        stand.prepare()
+        print(stand.check("acl").decode().strip(), flush=True)
+        stand.check("django-fixture")
+        override = root / "django.json"
+        override.write_text(json.dumps({"services": {"upload": {
+            "environment": {"DB_USER": "vh_migrate", "VIDHARBOR_HTTP_COMPONENT": "",
+                            "VIDHARBOR_TEST_DB_NAME": stand.db},
+            "secrets": [{"source": "postgres_migrate", "target": "postgres_password"}],
+        }}}), encoding="utf-8")
+        output = stand.run("run", "--rm", "--no-deps", "--build", "-T", "upload", "sh", "-ec",
+                           "apk info -v ffmpeg coreutils; python manage.py test vidharbor --keepdb --noinput",
+                           extra_files=(override,))
+        print(output.decode().strip(), flush=True)
+        stand.run("run", "--rm", "--no-deps", "-T", "upload", "python", "-",
+                  input=(REPO / "scripts/smoke_s04_supervisor.py").read_bytes())
+        print("Django and supervisor regression: PASS", flush=True)
+    finally:
+        stand.clean()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
+    parser.add_argument("--test-apk-packages", action="store_true",
+                        help="Resolve FFmpeg and coreutils only in archived, temporary Docker build contexts")
+    parser.add_argument("--django-only", action="store_true")
     args = parser.parse_args()
     gate(args.context)
     with tempfile.TemporaryDirectory(prefix="sec002-") as work:
         path = Path(work)
         current_compose = (REPO / "compose.yaml",)
+        if args.test_apk_packages:
+            print("Test-only Alpine package resolution in temporary archived Docker build contexts", flush=True)
+            current_compose = (archive_tree(path / "current", "HEAD", True),)
+        if args.django_only:
+            django_regression(path, current_compose, args.context)
+            return
         clean = Stand(path, "clean", current_compose, args.context)
         migrated = Stand(path, "legacy", current_compose, args.context)
         restore_v1 = Stand(path, "v1", current_compose, args.context, migrated.secrets)
         restore_v2 = Stand(path, "v2", current_compose, args.context, clean.secrets)
-        legacy_path = path / "legacy"
-        legacy_path.mkdir()
-        archived = subprocess.check_output(["git", "-C", str(REPO), "archive", BASE])
-        with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
-            archive.extractall(legacy_path, filter="data")
+        legacy_compose = (archive_tree(path / "legacy", BASE, args.test_apk_packages),)
         try:
             clean.prepare()
             print(clean.check("acl").decode().strip(), flush=True)
             clean.start()
+            print(clean.run("exec", "-T", "upload", "apk", "info", "-v", "ffmpeg", "coreutils").decode().strip(),
+                  flush=True)
             _, video = exercise(clean, "sec002-clean")
             fixture = (REPO / "scripts/check_sec002_webhook.py").read_bytes()
             receipt = clean.run("run", "--rm", "--no-deps", "-T", "notifier", "python", "-", video, input=fixture)
@@ -221,7 +266,7 @@ def main():
             print("Fresh install: PASS", flush=True)
             backup_restore(clean, [(restore_v2, "v2")], path, args.context)
 
-            migrated.compose = (legacy_path / "compose.yaml",)
+            migrated.compose = legacy_compose
             migrated.start()
             prior_session, prior_video = exercise(migrated, "sec002-prior")
             backup_restore(migrated, [(restore_v1, "v1")], path, args.context)
@@ -248,7 +293,7 @@ def main():
                     "secrets": [{"source": "postgres_compat", "target": "postgres_password"}],
                 } for role in ("api", "upload", "worker", "relay", "cleanup")},
             }), encoding="utf-8")
-            migrated.compose = (legacy_path / "compose.yaml",)
+            migrated.compose = legacy_compose
             migrated.run("up", "-d", "--build", "--no-deps", "--wait", "--wait-timeout", "180",
                          "api", "upload", "worker", "relay", "cleanup", "web", extra_files=(override,))
             exercise(migrated, "sec002-rollback")
