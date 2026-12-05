@@ -24,7 +24,7 @@ PROBES = {
         ("UPDATE auth_user SET last_login=NULL WHERE false",
          "UPDATE vidharbor_job SET state='QUEUED' WHERE false",
          "UPDATE vidharbor_outbox SET sent_at=NULL WHERE false",
-         "SELECT vh_internal.lock_video(NULL::uuid)"),
+         "SELECT vh_internal.lock_video('00000000-0000-0000-0000-000000000000'::uuid)"),
     ),
     "worker": (
         "INSERT INTO vidharbor_outbox(message_id,job_id,kind,attempt_no,payload,due_at)"
@@ -41,7 +41,7 @@ PROBES = {
         "UPDATE vidharbor_delivery SET lease_until=NULL WHERE false",
         ("UPDATE vidharbor_video SET state='QUEUED' WHERE false",
          "UPDATE vidharbor_readyevent SET payload='{}' WHERE false",
-         "SELECT vh_internal.lock_job(NULL::uuid)", "SELECT * FROM vidharbor_receiverrow"),
+         "SELECT vh_internal.lock_job('00000000-0000-0000-0000-000000000000'::uuid)", "SELECT * FROM vidharbor_receiverrow"),
     ),
     "cleanup": (
         "UPDATE vidharbor_upload SET state='EXPIRED' WHERE false",
