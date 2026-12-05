@@ -92,6 +92,9 @@ class Stand:
         return json.loads(self.check("fingerprint").decode().strip().splitlines()[-1])
 
     def start(self):
+        # Have one container populate an empty media volume before Docker
+        # starts several services that mount it concurrently.
+        self.run("run", "--rm", "--no-deps", "-T", "api", "true")
         self.run("up", "-d", "--build", "--wait", "--wait-timeout", "240", "web", "worker", "relay", "cleanup")
 
     def clean(self):
