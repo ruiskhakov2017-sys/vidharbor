@@ -298,11 +298,13 @@ def restore(source, target, bundle, authority, state_path):
                        cwd=REPO, env=target.env, stdin=stream, stdout=output, stderr=output, check=True)
     if target.role_aware:
         target.postgres_policy("apply")
-        if version == 2 and target.postgres_inventory()["policy_sha256"] != manifest.get("policy_sha256"):
-            raise RuntimeError("Restored ACL policy differs from the backup")
     target.restore_volume("media_data", bundle / "media.tar")
     target.restore_volume("rabbitmq_data", bundle / "rabbitmq.tar")
     target.restore_volume("journal_data", authority)
+    # The inventory container mounts media and journal. Run it only after
+    # restoring those volumes so Compose cannot create them first.
+    if version == 2 and target.postgres_inventory()["policy_sha256"] != manifest.get("policy_sha256"):
+        raise RuntimeError("Restored ACL policy differs from the backup")
     target.run(["up", "-d", "--wait", "--wait-timeout", "180", "rabbitmq"], label="start-restored-broker")
     target.run(["up", "-d", "--no-deps", "--wait", "--wait-timeout", "120", "api", "upload", "web"], label="start-closed-http")
     try:
