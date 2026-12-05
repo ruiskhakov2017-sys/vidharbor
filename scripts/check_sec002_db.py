@@ -198,13 +198,28 @@ def django_fixture():
         conn.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO vh_migrate")
 
 
+def compat_revoked():
+    with connect("admin") as admin:
+        assert admin.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname='vh_compat'").fetchone() == (False,)
+        assert admin.execute(
+            "SELECT count(*) FROM pg_auth_members WHERE member='vh_compat'::regrole"
+        ).fetchone() == (0,)
+        assert admin.execute("SELECT count(*) FROM pg_stat_activity WHERE usename='vh_compat'").fetchone() == (0,)
+        assert admin.execute(
+            "SELECT has_table_privilege('vh_compat','public.vidharbor_job','SELECT')"
+        ).fetchone() == (False,)
+    print("Compatibility membership, login and sessions revoked: PASS")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["acl", "fingerprint", "django-fixture"])
+    parser.add_argument("action", choices=["acl", "fingerprint", "django-fixture", "compat-revoked"])
     action = parser.parse_args().action
     if not os.environ["DB_NAME"].startswith("vidharbor_sec002_"):
         parser.error("Refusing a database outside the SEC-002 test namespace")
-    {"acl": audit, "fingerprint": fingerprint, "django-fixture": django_fixture}[action]()
+    actions = {"acl": audit, "fingerprint": fingerprint, "django-fixture": django_fixture,
+               "compat-revoked": compat_revoked}
+    actions[action]()
 
 
 if __name__ == "__main__":

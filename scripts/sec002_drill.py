@@ -88,6 +88,9 @@ class Stand:
         return self.run("run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
                         "db-policy", "-", action, input=(REPO / "scripts/check_sec002_db.py").read_bytes())
 
+    def fingerprint(self):
+        return json.loads(self.check("fingerprint").decode().strip().splitlines()[-1])
+
     def start(self):
         self.run("up", "-d", "--build", "--wait", "--wait-timeout", "240", "web", "worker", "relay", "cleanup")
 
@@ -272,9 +275,9 @@ def main():
             backup_restore(migrated, [(restore_v1, "v1")], path, args.context)
             migrated.compose = current_compose
             # S08 has fenced all previous writers before creating the restored copy.
-            before = json.loads(migrated.check("fingerprint"))
+            before = migrated.fingerprint()
             migrated.prepare(existing=True)
-            assert json.loads(migrated.check("fingerprint")) == before
+            assert migrated.fingerprint() == before
             migrated.check("acl")
             migrated.start()
             request(prior_session, migrated.origin + "/media/" + prior_video + "/master.m3u8", decode=False)
@@ -282,7 +285,7 @@ def main():
             print("Existing DB and original session preserved: PASS", flush=True)
 
             migrated.run("stop", "web", "api", "upload", "worker", "relay", "cleanup")
-            before = json.loads(migrated.check("fingerprint"))
+            before = migrated.fingerprint()
             migrated.policy("compat-on", "--component", "api", "--component", "upload", "--component", "worker",
                             "--component", "relay", "--component", "cleanup", "--minutes", "10")
             override = path / "compat.json"
@@ -297,12 +300,13 @@ def main():
             migrated.run("up", "-d", "--build", "--no-deps", "--wait", "--wait-timeout", "180",
                          "api", "upload", "worker", "relay", "cleanup", "web", extra_files=(override,))
             exercise(migrated, "sec002-rollback")
-            changed = json.loads(migrated.check("fingerprint"))
+            changed = migrated.fingerprint()
             assert changed["auth_user"]["rows"] == before["auth_user"]["rows"] + 1
             migrated.run("stop", "web", "api", "upload", "worker", "relay", "cleanup", extra_files=(override,))
             migrated.compose = current_compose
             migrated.policy("compat-off")
-            assert json.loads(migrated.check("fingerprint")) == changed
+            migrated.check("compat-revoked")
+            assert migrated.fingerprint() == changed
             migrated.check("acl")
             print("Rollback and data preservation: PASS", flush=True)
         finally:

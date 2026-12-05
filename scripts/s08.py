@@ -112,7 +112,7 @@ class Stand:
     def postgres_inventory(self):
         raw = self.run(self.operator("db-backup", "python", "-m", "vidharbor.db_policy", "inventory"),
                        label="postgres-inventory")
-        return json.loads(raw)
+        return json.loads(raw.decode().strip().splitlines()[-1])
 
     def running(self):
         raw = self.run(["ps", "--format", "json"], label="running").decode().strip()

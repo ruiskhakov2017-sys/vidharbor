@@ -226,7 +226,11 @@ def deactivate(conn):
     for name, in members:
         conn.execute(sql.SQL("REVOKE {} FROM vh_compat").format(identifier(name)))
     conn.commit()
-    conn.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='vh_compat'")
+    terminated = conn.execute(
+        "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename='vh_compat'"
+    ).fetchall()
+    if any(not success for (success,) in terminated):
+        raise ValueError("Compatibility login is closed, but an existing session could not be terminated")
 
 
 def main():
