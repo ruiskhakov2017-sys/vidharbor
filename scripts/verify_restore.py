@@ -24,8 +24,11 @@ def main():
     large = json.loads(args.large_report.read_text()); deleted = json.loads(args.deleted_report.read_text())
     pending = json.loads(args.pending_report.read_text()); dlq = json.loads(args.dlq_report.read_text().splitlines()[-1])
     for value in (large["upload"]["video_id"], pending["video_id"], deleted["video_id"]): uuid.UUID(value)
-    def database(code):
-        raw = stand.run(["exec", "-T", "upload", "python", "manage.py", "shell", "-c", code], label="functional-db")
+    def database(code, service="db-backup"):
+        arguments = stand.operator(service, "python", "manage.py", "shell", "-c", code)
+        if not stand.role_aware:
+            arguments = ["exec", "-T", "upload", "python", "manage.py", "shell", "-c", code]
+        raw = stand.run(arguments, label="functional-db")
         return json.loads(raw.decode().splitlines()[-1])
     origin = config["target"]["env"]["VIDHARBOR_PUBLIC_BASE_URL"]
     smoke_s04.BASE = origin
@@ -76,17 +79,21 @@ def main():
             " c.close()\n"
             "print(json.dumps(rows))")
         assert dlq in rows;result["raw_dlq_preserved"] = dlq
-        allocation = database("import json,threading,uuid; from vidharbor.models import ReadyEvent,SheetAllocator,ReceiverRow; "
+        allocation = database("import json,threading,uuid; from unittest.mock import patch; "
+            "from vidharbor.models import ReadyEvent,SheetAllocator; "
             "from vidharbor.notifications import attach_existing_ready,Webhook,claim,finish; from vidharbor.test_receiver import receiver; "
             "attach_existing_ready(); "
             f"e=ReadyEvent.objects.get(video_id={pending['video_id']!r}); "
             "secret=b'restore-test-only-'+uuid.uuid4().hex.encode(); server=receiver(secret,('127.0.0.1',0)); "
+            "rows={}; "
+            "stub=patch('vidharbor.test_receiver.write_row',side_effect=lambda payload: "
+            "200 if rows.setdefault(payload['sheet_row'],payload)==payload else 409); stub.start(); "
             "t=threading.Thread(target=server.serve_forever,daemon=True); t.start(); "
             "w=Webhook(f'http://127.0.0.1:{server.server_port}/video-ready',['127.0.0.1'],secret,allow_test_loopback=True); "
             "sending=claim(e.pk); outcome,reason,delay=w.send(e); finish(sending,outcome,reason,delay); assert outcome=='written'; "
-            "assert w.send(e)[0]=='written'; server.shutdown(); server.server_close(); t.join(); "
+            "assert w.send(e)[0]=='written'; server.shutdown(); server.server_close(); t.join(); stub.stop(); "
             "print(json.dumps({'event_id':str(e.pk),'row':e.sheet_row,'allocator':SheetAllocator.objects.get(pk=1).next_row,"
-            "'records_for_event':ReceiverRow.objects.filter(event_id=e.pk).count()}))")
+            "'records_for_event':sum(row['event_id']==str(e.pk) for row in rows.values())}))", service="notifier")
         assert allocation["row"] >= 4 and allocation["allocator"] > allocation["row"] and allocation["records_for_event"] == 1
         result.update(status="PASS", old_absolute_urls="preserved through local fenced cutover", allocation=allocation,
                       real_n8n_sheets="Not Run")

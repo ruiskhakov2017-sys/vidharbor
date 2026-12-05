@@ -20,8 +20,11 @@ def compose(*args):
     return subprocess.check_output([*COMPOSE, *args], text=True)
 
 
-def database(code):
-    raw = compose('exec', '-T', 'upload', 'python', 'manage.py', 'shell', '-c', code)
+def database(code, service='upload'):
+    if service == 'db-backup':
+        raw = compose('run', '--rm', '--no-deps', '-T', service, 'python', 'manage.py', 'shell', '-c', code)
+    else:
+        raw = compose('exec', '-T', service, 'python', 'manage.py', 'shell', '-c', code)
     return json.loads(raw.splitlines()[-1])
 
 
@@ -140,7 +143,7 @@ def main():
         persisted=database('import json; from vidharbor.models import Job,Outbox; from vidharbor.storage import original_path,file_digest; '
             +f'j=Job.objects.get(pk={created["job_id"]!r}); m=Outbox.objects.get(pk={created["message_id"]!r}); '
             +"print(json.dumps({'state':j.state,'carrier':m.payload['trace_context'],'sent':m.sent_at is not None,'attempts':j.attempts.count(),"
-            +"'ready_events':Outbox.objects.filter(job=j,kind='video.ready').count(),'sha256':file_digest(original_path(j.video.upload_id))}))")
+            +"'ready_events':Outbox.objects.filter(job=j,kind='video.ready').count(),'sha256':file_digest(original_path(j.video.upload_id))}))", service="db-backup")
         assert persisted['state']=='SUCCEEDED' and persisted['sent']
         assert persisted['attempts']==persisted['ready_events']==1
         assert persisted['sha256']==hashlib.sha256(args.fixture.read_bytes()).hexdigest()

@@ -33,7 +33,7 @@ jobs:
         run: |
           umask 077
           mkdir -p "$VIDHARBOR_SECRETS_DIR" s07-evidence
-          for name in django_secret_key postgres_password rabbitmq_password telemetry_metrics_token grafana_admin_password; do
+          for name in django_secret_key rabbitmq_password webhook_secret postgres_admin postgres_migrate postgres_api postgres_upload postgres_worker postgres_relay postgres_notifier postgres_cleanup postgres_metrics postgres_backup postgres_recovery postgres_compat telemetry_metrics_token grafana_admin_password; do
             openssl rand -hex 32 > "$VIDHARBOR_SECRETS_DIR/$name"
             chmod 0444 "$VIDHARBOR_SECRETS_DIR/$name"
           done
@@ -41,6 +41,10 @@ jobs:
       - name: Validate, build and start optional profile
         run: |
           docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example up -d --wait --wait-timeout 120 db
+          docker compose --env-file .env.example run --rm --no-deps -T db-policy prepare
+          docker compose --env-file .env.example run --rm --no-deps -T migrate
+          docker compose --env-file .env.example run --rm --no-deps -T db-policy apply
           docker compose --env-file .env.example up --build -d --wait --wait-timeout 240
           docker compose --env-file .env.example exec -T prometheus promtool check config /etc/prometheus/prometheus.yml
           docker compose --env-file .env.example exec -T prometheus promtool check rules /etc/prometheus/alerts.yml

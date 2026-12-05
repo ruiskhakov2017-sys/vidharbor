@@ -13,7 +13,12 @@ def read_secret(filename: str) -> str:
 SECRET_KEY = read_secret("django_secret_key")
 DEBUG = False
 ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
-ROOT_URLCONF = "vidharbor.urls"
+HTTP_COMPONENT = os.environ.get("VIDHARBOR_HTTP_COMPONENT", "")
+ROOT_URLCONF = {
+    "": "vidharbor.urls",
+    "api": "vidharbor.urls_api",
+    "upload": "vidharbor.urls_upload",
+}[HTTP_COMPONENT]
 WSGI_APPLICATION = "vidharbor.wsgi.application"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LANGUAGE_CODE = "ru"
@@ -73,6 +78,12 @@ DATABASES = {
         "OPTIONS": {"connect_timeout": 2},
     }
 }
+
+if test_database := os.getenv("VIDHARBOR_TEST_DB_NAME"):
+    if not test_database.startswith("vidharbor_sec002_"):
+        raise ValueError("The pre-provisioned test database must be isolated")
+    DATABASES["default"]["TEST"] = {"NAME": test_database}
+
 
 RABBITMQ_HOST = "rabbitmq"
 RABBITMQ_USER = os.environ["RABBITMQ_USER"]

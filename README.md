@@ -17,7 +17,8 @@ Docker на ноутбуке не требуется. Compose и тесты мо
 ```powershell
 $dir = Join-Path (Get-Location) 'secrets'
 New-Item -ItemType Directory -Force $dir | Out-Null
-foreach ($name in @('django_secret_key', 'postgres_password', 'rabbitmq_password')) {
+$postgresRoles = 'admin','migrate','api','upload','worker','relay','notifier','cleanup','metrics','backup','recovery','compat'
+foreach ($name in @('django_secret_key', 'rabbitmq_password') + @($postgresRoles | ForEach-Object { "postgres_$_" })) {
     $path = Join-Path $dir $name
     if (-not (Test-Path -LiteralPath $path)) {
         $bytes = [byte[]]::new(32)
@@ -25,12 +26,16 @@ foreach ($name in @('django_secret_key', 'postgres_password', 'rabbitmq_password
         [IO.File]::WriteAllText($path, [Convert]::ToHexString($bytes))
     }
 }
+docker compose --project-name vidharbor --env-file .env.example up -d --wait --wait-timeout 120 db
+docker compose --project-name vidharbor --env-file .env.example run --rm --no-deps db-policy prepare
+docker compose --project-name vidharbor --env-file .env.example run --rm --no-deps migrate
+docker compose --project-name vidharbor --env-file .env.example run --rm --no-deps db-policy apply
 docker compose --project-name vidharbor --env-file .env.example up --build -d --wait --wait-timeout 180
 ```
 
 Откройте `http://127.0.0.1:8085/`. Здесь находится кабинет автора. Каталог доступен по `http://127.0.0.1:8085/catalog`. В [.env.example](.env.example) указаны порт, имена и путь к папке секретов. Сами файлы `secrets/` исключены из Git и передаются контейнерам через Compose. PostgreSQL и RabbitMQ доступны внутри сети проекта. Образы закреплены по digest, зависимости — в [requirements.txt](api/requirements.txt) и [package-lock.json](web/package-lock.json).
 
-При первом запуске Compose применяет миграции PostgreSQL. Откройте экран входа, создайте аккаунт, войдите и выберите MP4, MOV, MKV или WebM. Лимит по умолчанию — 5 ГиБ. В кабинете видны ход передачи и состояние обработки. У готового видео появляется ссылка на просмотр. При обрыве начните передачу заново. Если пропал ответ на завершение, нажмите «Повторить проверку». После устранимой ошибки обработки доступен повтор из сохранённого оригинала, привязанный к failed_job_id. Удаление сразу закрывает новые запросы и затем очищает файлы; состояние DELETING означает, что cleanup ещё продолжается.
+Команды выше рассчитаны на новую базу. Для существующего тома используйте [порядок перехода SEC-002](config/postgres/README.md). Откройте экран входа, создайте аккаунт, войдите и выберите MP4, MOV, MKV или WebM. Лимит по умолчанию — 5 ГиБ. В кабинете видны ход передачи и состояние обработки. У готового видео появляется ссылка на просмотр. При обрыве начните передачу заново. Если пропал ответ на завершение, нажмите «Повторить проверку». После устранимой ошибки обработки доступен повтор из сохранённого оригинала, привязанный к failed_job_id. Удаление сразу закрывает новые запросы и затем очищает файлы; состояние DELETING означает, что cleanup ещё продолжается.
 
 Оригиналы и временные части находятся в томе `media_data`, который не подключён к Nginx. Незавершённые части удаляются после 24 часов без активности. Для проверки граничных размеров на небольших образцах задайте `VIDHARBOR_MAX_UPLOAD_BYTES` на отдельном тестовом стенде.
 

@@ -49,10 +49,14 @@ services:
     command: [python, manage.py, serve_metrics]
     environment:
       DB_NAME: ${VIDHARBOR_DB_NAME:-vidharbor}
-      DB_USER: ${VIDHARBOR_DB_USER:-vidharbor}
+      DB_USER: vh_metrics
       RABBITMQ_USER: ${VIDHARBOR_RABBITMQ_USER:-vidharbor}
       VIDHARBOR_SERVICE_NAME: metrics
-    secrets: [django_secret_key, postgres_password, rabbitmq_password, telemetry_metrics_token]
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - telemetry_metrics_token
+      - {source: postgres_metrics, target: postgres_password}
     depends_on:
       db:
         condition: service_healthy

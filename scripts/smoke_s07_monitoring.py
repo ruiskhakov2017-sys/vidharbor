@@ -1,6 +1,7 @@
 """Real monitoring assertions; only invoked on the isolated S07 Compose project."""
 import base64
 import json
+import subprocess
 import os
 import time
 import uuid
@@ -8,7 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 
-from smoke_s07 import compose, database, http, spans
+from smoke_s07 import COMPOSE, compose, database, http, spans
 
 
 def wait_for(function,label,seconds=45):
@@ -85,14 +86,12 @@ def verify_monitoring(opener,guest,base,csrf,make_upload,created,output):
     result['failed_job_and_dlq']={'status':'PASS','job_id':bad['job_id'],'fixture':'intentional corruption of a dedicated fixture; original restored'}
 
     previous_written=query('sum(vidharbor_webhook_deliveries{state="written"})')
-    delivered=database("import json,threading,uuid; from vidharbor.models import ReadyEvent,ReceiverRow; "
-        "from vidharbor.notifications import attach_existing_ready,claim,finish,Webhook; from vidharbor.test_receiver import receiver; "
-        "attach_existing_ready(); "
-        +f"e=ReadyEvent.objects.get(video_id={created['video_id']!r}); "
-        +"secret=uuid.uuid4().hex.encode()+b'-test-only'; s=receiver(secret,('127.0.0.1',0)); t=threading.Thread(target=s.serve_forever,daemon=True); t.start(); "
-        +"w=Webhook(f'http://127.0.0.1:{s.server_port}/video-ready',['127.0.0.1'],secret,allow_test_loopback=True); "
-        +"d=claim(e.pk); assert d is not None; outcome,reason,delay=w.send(e); finish(d,outcome,reason,delay); "
-        +"s.shutdown();s.server_close();t.join();assert outcome=='written'; print(json.dumps({'row':e.sheet_row,'event_id':str(e.pk),'records':ReceiverRow.objects.filter(event_id=e.pk).count()}))")
+    with Path("scripts/check_sec002_webhook.py").open("rb") as fixture:
+        result_json = subprocess.check_output(
+            [*COMPOSE, "run", "--rm", "--no-deps", "-T", "notifier", "python", "-", created["video_id"]],
+            stdin=fixture,
+        )
+    delivered = json.loads(result_json.decode().splitlines()[-1])
     assert delivered['records']==1
     wait_for(lambda:query('sum(vidharbor_webhook_deliveries{state="written"})')>=previous_written+1,'Real TEST webhook delivery metric')
     result['webhook_metrics']={'status':'PASS','scope':'existing loopback test receiver only',**delivered}
@@ -118,7 +117,7 @@ def verify_monitoring(opener,guest,base,csrf,make_upload,created,output):
     def original():
         return database("import json; from vidharbor.models import Job,Outbox; from vidharbor.storage import original_path,file_digest; "
             +f"j=Job.objects.get(pk={created['job_id']!r}); print(json.dumps({{'job':str(j.pk),'state':j.state,'attempts':j.attempts.count(),"
-            +"'ready_events':Outbox.objects.filter(job=j,kind='video.ready').count(),'sha256':file_digest(original_path(j.video.upload_id))}))")
+            +"'ready_events':Outbox.objects.filter(job=j,kind='video.ready').count(),'sha256':file_digest(original_path(j.video.upload_id))}))", service="db-backup")
     baseline=original();exports_before=query('sum(vidharbor_trace_exports_total{result="failed"})',missing=True)
     ready_before=query('sum(vidharbor_processing_jobs{state="ready"})')
     success_before=query('sum(vidharbor_jobs_terminal_total{outcome="success"})')

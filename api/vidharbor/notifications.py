@@ -15,6 +15,7 @@ from django.db.models import Q, F
 from django.conf import settings
 from django.utils import timezone
 
+from .db_locks import lock_video
 from .models import Delivery, ReadyEvent, Video, Outbox, SheetAllocator
 from . import journal
 from .webhook_transport import PinnedHTTPSHandler
@@ -70,7 +71,7 @@ def attach_existing_ready():
     for event_id in list(ids.order_by("due_at").values_list("pk", flat=True)[:100]):
         source = Outbox.objects.select_related("job").get(pk=event_id)
         with transaction.atomic():
-            video = Video.objects.select_for_update().get(pk=source.job.video_id)
+            video = lock_video(source.job.video_id)
             if (video.state != Video.State.READY or video.generation != source.job.generation
                     or journal.is_deleted(video.id) or ReadyEvent.objects.filter(pk=event_id).exists()):
                 continue
@@ -119,7 +120,7 @@ def claim(event_id, now=None):
     now = now or timezone.now()
     event = ReadyEvent.objects.get(pk=event_id)
     with transaction.atomic():
-        video = Video.objects.select_for_update().get(pk=event.video_id)
+        video = lock_video(event.video_id)
         delivery = Delivery.objects.select_for_update().get(pk=event_id)
         if delivery.state == Delivery.State.SENDING:
             if delivery.lease_until is not None and delivery.lease_until > now:
@@ -146,7 +147,7 @@ def claim(event_id, now=None):
 def finish(delivery, outcome, reason="", retry_after=0, now=None):
     now = now or timezone.now()
     with transaction.atomic():
-        video = Video.objects.select_for_update().get(pk=delivery.event.video_id)
+        video = lock_video(delivery.event.video_id)
         current = Delivery.objects.select_for_update().get(pk=delivery.pk)
         if current.state != Delivery.State.SENDING or current.token != delivery.token:
             return  # a stale process cannot acknowledge a newer lease or deletion
@@ -171,7 +172,7 @@ def retry_manually(event_id, now=None):
     now = now or timezone.now()
     event = ReadyEvent.objects.get(pk=event_id)
     with transaction.atomic():
-        video = Video.objects.select_for_update().get(pk=event.video_id)
+        video = lock_video(event.video_id)
         current = Delivery.objects.select_for_update().get(pk=event_id)
         if not eligible(video, event) or current.state not in (Delivery.State.FAILED, Delivery.State.BLOCKED):
             raise ValueError("delivery_not_retryable")

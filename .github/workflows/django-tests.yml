@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 12
     env:
       COMPOSE_PROJECT_NAME: vidharbor-django-ci
+      VIDHARBOR_DB_NAME: vidharbor_sec002_django_ci
       VIDHARBOR_SECRETS_DIR: /tmp/vidharbor-django-secrets
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -30,7 +31,7 @@ jobs:
         run: |
           umask 077
           mkdir -p "$VIDHARBOR_SECRETS_DIR"
-          for name in django_secret_key postgres_password rabbitmq_password; do
+          for name in django_secret_key rabbitmq_password webhook_secret postgres_admin postgres_migrate postgres_api postgres_upload postgres_worker postgres_relay postgres_notifier postgres_cleanup postgres_metrics postgres_backup postgres_recovery postgres_compat; do
             openssl rand -hex 32 > "$VIDHARBOR_SECRETS_DIR/$name"
             chmod 0444 "$VIDHARBOR_SECRETS_DIR/$name"
           done
@@ -40,8 +41,17 @@ jobs:
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example build upload
 
-      - name: Start PostgreSQL
-        run: docker compose --env-file .env.example up -d --wait --wait-timeout 120 db
+      - name: Prepare PostgreSQL and verify live ACLs
+        run: |
+          docker compose --env-file .env.example up -d --wait --wait-timeout 120 db
+          docker compose --env-file .env.example run --rm --no-deps -T db-policy prepare
+          docker compose --env-file .env.example run --rm --no-deps -T migrate
+          docker compose --env-file .env.example run --rm --no-deps -T db-policy apply
+          docker compose --env-file .env.example run --rm --no-deps -T --entrypoint python db-policy - acl < scripts/check_sec002_db.py
+          docker compose --env-file .env.example run --rm --no-deps -T --entrypoint python db-policy - django-fixture < scripts/check_sec002_db.py
+          cat > "$RUNNER_TEMP/sec002-django.json" <<'EOF'
+          {"services":{"upload":{"environment":{"DB_USER":"vh_migrate","VIDHARBOR_HTTP_COMPONENT":"","VIDHARBOR_TEST_DB_NAME":"vidharbor_sec002_django_ci"},"secrets":[{"source":"postgres_migrate","target":"postgres_password"}]}}}
+          EOF
 
       - name: Check migrations
         run: |
@@ -50,8 +60,8 @@ jobs:
 
       - name: Run all Django tests
         run: |
-          docker compose --env-file .env.example run --rm --no-deps upload \
-            python manage.py test vidharbor --noinput
+          docker compose --env-file .env.example -f compose.yaml -f "$RUNNER_TEMP/sec002-django.json" run --rm --no-deps upload \
+            python manage.py test vidharbor --keepdb --noinput
 
       - name: Check supervisor lock release
         run: |

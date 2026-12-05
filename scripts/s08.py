@@ -14,7 +14,7 @@ import tarfile
 import time
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -39,8 +39,11 @@ def save(path, data):
 def valid_tar(path):
     with tarfile.open(path) as archive:
         for member in archive:
-            parts = Path(member.name).parts
-            if Path(member.name).is_absolute() or ".." in parts or not (member.isdir() or member.isfile()):
+            posix = PurePosixPath(member.name)
+            windows = PureWindowsPath(member.name)
+            if (posix.is_absolute() or windows.drive or windows.root
+                    or ".." in posix.parts or ".." in windows.parts
+                    or not (member.isdir() or member.isfile())):
                 raise RuntimeError("Unsafe archive member")
 
 
@@ -62,7 +65,7 @@ class Stand:
             raise ValueError("An explicitly isolated vidharbor-* test project is required")
         self.env = {**os.environ, **{k: str(v) for k, v in specification.get("env", {}).items()},
                     "COMPOSE_PROJECT_NAME": self.project, "VIDHARBOR_RESTORE_MODE": "1" if restore else "0"}
-        self.base = ["docker", "compose", "--env-file", str(REPO / ".env.example")]
+        self.base = ["docker", "compose", "--env-file", str(REPO / ".env.example"), "--profile", "db-ops"]
         for filename in specification.get("compose_files", [str(REPO / "compose.yaml")]):
             self.base += ["-f", filename]
         self.configuration = json.loads(self.run(["config", "--format", "json"], label="config").decode())
@@ -76,7 +79,7 @@ class Stand:
                 result = subprocess.run(self.base + arguments, cwd=REPO, env=self.env,
                                         input=stdin, stdout=subprocess.PIPE, stderr=errors)
                 raw = result.stdout
-                if raw: errors.write(raw)
+
             else:
                 with output.open("wb") as stream:
                     result = subprocess.run(self.base + arguments, cwd=REPO, env=self.env,
@@ -86,11 +89,30 @@ class Stand:
             raise RuntimeError(f"{label} failed ({result.returncode}); see {log}")
         return raw
 
+    @property
+    def role_aware(self):
+        return "db-policy" in self.configuration["services"]
+
+    def operator(self, service, *arguments):
+        return ["run", "--rm", "--no-deps", "-T", service, *arguments]
+
     def backend(self, action, *, stdin=None, apply=False):
-        arguments = ["run", "--rm", "--no-deps", "-T", "upload", "python", "manage.py", "recovery", action]
-        if apply: arguments.append("--apply")
+        service = "upload"
+        if self.role_aware:
+            service = "db-recovery" if action == "apply-deletions" or apply else "db-backup"
+        arguments = self.operator(service, "python", "manage.py", "recovery", action)
+        if apply:
+            arguments.append("--apply")
         raw = self.run(arguments, label="recovery-" + action + ("-apply" if apply else ""), stdin=stdin)
         return json.loads(raw.decode().splitlines()[-1])
+
+    def postgres_policy(self, action):
+        return self.run(self.operator("db-policy", action), label="db-policy-" + action)
+
+    def postgres_inventory(self):
+        raw = self.run(self.operator("db-backup", "python", "-m", "vidharbor.db_policy", "inventory"),
+                       label="postgres-inventory")
+        return json.loads(raw)
 
     def running(self):
         raw = self.run(["ps", "--format", "json"], label="running").decode().strip()
@@ -150,7 +172,8 @@ class Stand:
         # Keep the host user's ownership across rootless bind mounts. If Docker
         # creates the output itself, the executor may see an unmapped UID.
         with temporary.open("xb") as stream:
-            os.fchmod(stream.fileno(), 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), 0o600)
         subprocess.run(["docker", "run", "--rm", "--network", "none", "--mount",
             f"type=volume,source={name},target=/data,readonly", "--mount",
             f"type=bind,source={path.parent.resolve()},target=/bundle", image,
@@ -173,6 +196,9 @@ class Stand:
 
     def postgres(self, program, *arguments):
         service = self.configuration["services"]["db"]["environment"]
+        if self.role_aware:
+            tool, role = ("db-dump", "vh_backup") if program == "pg_dump" else ("db-import", "vh_migrate")
+            return self.operator(tool, program, "-h", "db", "-w", "-U", role, "-d", service["POSTGRES_DB"], *arguments)
         return ["exec", "-T", "db", program, "-U", service["POSTGRES_USER"], "-d", service["POSTGRES_DB"], *arguments]
 
 
@@ -187,7 +213,13 @@ def backup(source, destination, resume):
         needed = sum(value["bytes"] for value in snapshot["files"].values()) * 1.1 + 1024**3
         if shutil.disk_usage(destination).free < needed:
             raise RuntimeError("Insufficient measured space for the snapshot and reserve")
-        source.run(source.postgres("pg_dump", "-Fc", "--no-owner"), label="pg-dump", output=destination / "postgres.dump")
+        dump_options = ["-Fc", "--no-owner"]
+        if source.role_aware:
+            metadata = source.postgres_inventory()
+            save(destination / "postgres-policy.json", metadata)
+            manifest.update(format_version=2, policy_sha256=metadata["policy_sha256"])
+            dump_options.extend(["--no-acl", "--exclude-schema=vh_internal"])
+        source.run(source.postgres("pg_dump", *dump_options), label="pg-dump", output=destination / "postgres.dump")
         source.archive("media_data", destination / "media.tar")
         if broker_running: source.run(["stop", "--timeout", "30", "rabbitmq"], label="broker-stop")
         source.archive("rabbitmq_data", destination / "rabbitmq.tar")
@@ -230,7 +262,13 @@ def restore(source, target, bundle, authority, state_path):
         raise RuntimeError("Target PostgreSQL volume already exists; choose a new isolated target")
     manifest = json.loads((bundle / "manifest.json").read_text())
     if not manifest["complete"]: raise RuntimeError("Incomplete backup")
-    if set(manifest["hashes"]) != {"snapshot.json", "postgres.dump", "media.tar", "rabbitmq.tar"}:
+    version = manifest.get("format_version", 1)
+    expected = {"snapshot.json", "postgres.dump", "media.tar", "rabbitmq.tar"}
+    if version == 2 and target.role_aware:
+        expected.add("postgres-policy.json")
+    elif version != 1:
+        raise RuntimeError("Unsupported backup format for the target")
+    if set(manifest["hashes"]) != expected:
         raise RuntimeError("Unexpected backup components")
     if manifest["source_project"] != source.project: raise RuntimeError("Backup belongs to a different source")
     for name, expected in manifest["hashes"].items():
@@ -246,13 +284,22 @@ def restore(source, target, bundle, authority, state_path):
     needed = (bundle / "media.tar").stat().st_size + (bundle / "rabbitmq.tar").stat().st_size * 2 + 1024**3
     if shutil.disk_usage(bundle).free < needed: raise RuntimeError("Insufficient space for full restore and reserve")
     target.run(["up", "-d", "--wait", "--wait-timeout", "120", "db"], label="start-clean-db")
+    if target.role_aware:
+        target.postgres_policy("prepare")
     tables = target.run(target.postgres("psql", "-Atc", "SELECT count(*) FROM pg_tables WHERE schemaname='public'"), label="assert-empty-db").strip()
     if tables != b"0": raise RuntimeError("Restore requires a clean separate database")
     dump = bundle / "postgres.dump"
     log = target.reports / (target.project + "-pg-restore.log")
+    restore_options = ["--exit-on-error", "--no-owner", "--jobs=1"]
+    if target.role_aware:
+        restore_options.append("--no-acl")
     with dump.open("rb") as stream, log.open("wb") as output:
-        subprocess.run(target.base + target.postgres("pg_restore", "--exit-on-error", "--no-owner", "--jobs=1"),
+        subprocess.run(target.base + target.postgres("pg_restore", *restore_options),
                        cwd=REPO, env=target.env, stdin=stream, stdout=output, stderr=output, check=True)
+    if target.role_aware:
+        target.postgres_policy("apply")
+        if version == 2 and target.postgres_inventory()["policy_sha256"] != manifest.get("policy_sha256"):
+            raise RuntimeError("Restored ACL policy differs from the backup")
     target.restore_volume("media_data", bundle / "media.tar")
     target.restore_volume("rabbitmq_data", bundle / "rabbitmq.tar")
     target.restore_volume("journal_data", authority)

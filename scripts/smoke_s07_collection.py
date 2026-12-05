@@ -37,7 +37,7 @@ def main():
         return float(next(line.split()[-1] for line in body.splitlines() if line.startswith(name+' ') or line.startswith(name+'{')))
     def baseline():
         return database("import json; from vidharbor.models import Job,Attempt,Outbox; "
-            "print(json.dumps({'jobs':list(Job.objects.order_by('id').values_list('id','state')),'attempts':Attempt.objects.count(),'outbox':Outbox.objects.count()},default=str))")
+            "print(json.dumps({'jobs':list(Job.objects.order_by('id').values_list('id','state')),'attempts':Attempt.objects.count(),'outbox':Outbox.objects.count()},default=str))", service="db-backup")
     deadline=database("import json; from vidharbor.metrics_sampler import DEADLINE; print(json.dumps(DEADLINE))")
     assert 0<deadline<=5,'The collector must retain a finite maximum five-second budget'
     before=baseline();original_files=os.getenv('COMPOSE_FILE','compose.yaml:compose.observability.yaml')
@@ -92,7 +92,7 @@ print(json.dumps(result))
             subprocess.run([*COMPOSE,'up','-d','--no-deps','--wait','--wait-timeout','90','metrics'],check=True)
             # Only this fixture's tagged SQL sessions may survive a client kill.
             database("import json; from django.db import connection; "
-                +f"c=connection.cursor(); c.execute(\"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name=%s AND pid<>pg_backend_pid()\",[{tag!r}]); print(json.dumps({{'terminated_test_sessions':c.rowcount}}))")
+                +f"c=connection.cursor(); c.execute(\"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name=%s AND pid<>pg_backend_pid()\",[{tag!r}]); print(json.dumps({{'terminated_test_sessions':c.rowcount}}))", service="metrics")
         wait_for(lambda:value(sample()['body'],'vidharbor_metrics_collection_up')==1,'Normal collection must recover')
         result['collection_recovered']=True
         args.report.write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))

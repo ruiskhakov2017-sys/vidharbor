@@ -9,9 +9,8 @@ x-django: &django
   build:
     context: ./api
     target: app
-  environment:
+  environment: &django-env
     DB_NAME: ${VIDHARBOR_DB_NAME:-vidharbor}
-    DB_USER: ${VIDHARBOR_DB_USER:-vidharbor}
     RABBITMQ_USER: ${VIDHARBOR_RABBITMQ_USER:-vidharbor}
     MAX_UPLOAD_BYTES: ${VIDHARBOR_MAX_UPLOAD_BYTES:-5368709120}
     RESTORE_MODE: ${VIDHARBOR_RESTORE_MODE:-0}
@@ -19,17 +18,17 @@ x-django: &django
     DEMO_STUDIO: ${VIDHARBOR_DEMO_STUDIO:-0}
   volumes:
     - journal_data:/var/lib/vidharbor-journal
-  secrets:
-    - django_secret_key
-    - postgres_password
-    - rabbitmq_password
-
 x-django-health: &django-health
   test: ["CMD", "wget", "-q", "-T", "6", "-O", "/dev/null", "http://127.0.0.1:8000/health/live"]
   interval: 8s
   timeout: 12s
   start_period: 45s
   retries: 8
+
+x-pg-client: &pg-client
+  profiles: [db-ops]
+  image: &postgres-image postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+  entrypoint: ["/bin/sh", "-ec", 'export PGPASSWORD="$$(cat /run/secrets/postgres_password)"; exec "$$@"', "--"]
 
 services:
   web:
@@ -52,6 +51,13 @@ services:
 
   migrate:
     <<: *django
+    environment:
+      <<: *django-env
+      DB_USER: vh_migrate
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_migrate, target: postgres_password}
     command: ["python", "manage.py", "migrate", "--noinput"]
     depends_on:
       db:
@@ -61,6 +67,14 @@ services:
 
   api:
     <<: *django
+    environment:
+      <<: *django-env
+      DB_USER: vh_api
+      VIDHARBOR_HTTP_COMPONENT: api
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_api, target: postgres_password}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -75,6 +89,14 @@ services:
 
   upload:
     <<: *django
+    environment:
+      <<: *django-env
+      DB_USER: vh_upload
+      VIDHARBOR_HTTP_COMPONENT: upload
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_upload, target: postgres_password}
     build:
       context: ./api
       target: upload
@@ -90,6 +112,13 @@ services:
 
   cleanup:
     <<: *django
+    environment:
+      <<: *django-env
+      DB_USER: vh_cleanup
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_cleanup, target: postgres_password}
     command: ["python", "manage.py", "cleanup_uploads", "--watch"]
     depends_on:
       migrate:
@@ -103,6 +132,13 @@ services:
 
   relay:
     <<: *django
+    environment:
+      <<: *django-env
+      DB_USER: vh_relay
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_relay, target: postgres_password}
     command: ["python", "manage.py", "relay_outbox"]
     depends_on:
       migrate:
@@ -117,13 +153,15 @@ services:
       context: ./api
       target: upload
     environment:
-      DB_NAME: ${VIDHARBOR_DB_NAME:-vidharbor}
-      DB_USER: ${VIDHARBOR_DB_USER:-vidharbor}
-      RABBITMQ_USER: ${VIDHARBOR_RABBITMQ_USER:-vidharbor}
-      PUBLIC_PATH: ${VIDHARBOR_BASE_PATH:-/}
+      <<: *django-env
+      DB_USER: vh_worker
       PUBLIC_BASE_URL: ${VIDHARBOR_PUBLIC_BASE_URL:-http://127.0.0.1:${VIDHARBOR_PORT:-8085}}
       FFMPEG_TIMEOUT: ${VIDHARBOR_FFMPEG_TIMEOUT:-10800}
       RESTORE_MODE: ${VIDHARBOR_RESTORE_MODE:-0}
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_worker, target: postgres_password}
     command: ["python", "manage.py", "transcode_videos"]
     depends_on:
       migrate:
@@ -141,11 +179,14 @@ services:
   notifier:
     <<: *django
     profiles: [notifications]
+    environment:
+      <<: *django-env
+      DB_USER: vh_notifier
     command: ["python", "manage.py", "notify_ready", "--url", "${VIDHARBOR_WEBHOOK_URL:-}", "--allow-host", "${VIDHARBOR_WEBHOOK_HOST:-}"]
     secrets:
       - django_secret_key
-      - postgres_password
       - rabbitmq_password
+      - {source: postgres_notifier, target: postgres_password}
       - webhook_secret
     depends_on:
       migrate:
@@ -156,13 +197,13 @@ services:
 
   db:
     logging: *bounded-logging
-    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    image: *postgres-image
     environment:
       POSTGRES_DB: ${VIDHARBOR_DB_NAME:-vidharbor}
-      POSTGRES_USER: ${VIDHARBOR_DB_USER:-vidharbor}
+      POSTGRES_USER: ${VIDHARBOR_DB_ADMIN_USER:-vidharbor_admin}
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets:
-      - postgres_password
+      - {source: postgres_admin, target: postgres_password}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -199,6 +240,56 @@ services:
     mem_limit: 512m
     cpus: 1
 
+  db-policy:
+    profiles: [db-ops]
+    build: {context: ./api, target: app}
+    entrypoint: [python, -m, vidharbor.db_policy]
+    environment:
+      DB_NAME: ${VIDHARBOR_DB_NAME:-vidharbor}
+      DB_ADMIN_USER: ${VIDHARBOR_DB_ADMIN_USER:-vidharbor_admin}
+    volumes:
+      - ./config/postgres:/policy:ro
+    secrets: [postgres_admin, postgres_migrate, postgres_api, postgres_upload, postgres_worker, postgres_relay, postgres_notifier, postgres_cleanup, postgres_metrics, postgres_backup, postgres_recovery, postgres_compat]
+
+  db-backup:
+    <<: *django
+    profiles: [db-ops]
+    environment:
+      <<: *django-env
+      DB_USER: vh_backup
+    volumes:
+      - media_data:/var/lib/vidharbor:ro
+      - journal_data:/var/lib/vidharbor-journal
+      - ./config/postgres:/policy:ro
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_backup, target: postgres_password}
+
+  db-recovery:
+    <<: *django
+    profiles: [db-ops]
+    environment:
+      <<: *django-env
+      DB_USER: vh_recovery
+    volumes:
+      - media_data:/var/lib/vidharbor
+      - journal_data:/var/lib/vidharbor-journal
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_recovery, target: postgres_password}
+
+  db-dump:
+    <<: *pg-client
+    secrets:
+      - {source: postgres_backup, target: postgres_password}
+
+  db-import:
+    <<: *pg-client
+    secrets:
+      - {source: postgres_migrate, target: postgres_password}
+
 volumes:
   postgres_data:
   rabbitmq_data:
@@ -208,8 +299,30 @@ volumes:
 secrets:
   django_secret_key:
     file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/django_secret_key
-  postgres_password:
-    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_password
+  postgres_admin:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_admin
+  postgres_migrate:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_migrate
+  postgres_api:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_api
+  postgres_upload:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_upload
+  postgres_worker:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_worker
+  postgres_relay:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_relay
+  postgres_notifier:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_notifier
+  postgres_cleanup:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_cleanup
+  postgres_metrics:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_metrics
+  postgres_backup:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_backup
+  postgres_recovery:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_recovery
+  postgres_compat:
+    file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/postgres_compat
   rabbitmq_password:
     file: ${VIDHARBOR_SECRETS_DIR:-./secrets}/rabbitmq_password
   webhook_secret:

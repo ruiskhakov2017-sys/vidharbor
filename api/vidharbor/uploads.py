@@ -143,9 +143,11 @@ def receive_upload(request, upload_id):
 
 
 def completed_result(job):
-    message = Outbox.objects.get(job=job, kind="video.transcode.v1", attempt_no=1)
+    message_id = Outbox.objects.values_list("message_id", flat=True).get(
+        job=job, kind="video.transcode.v1", attempt_no=1,
+    )
     return JsonResponse(
-        {"video_id": job.video_id, "job_id": job.id, "message_id": message.message_id}
+        {"video_id": job.video_id, "job_id": job.id, "message_id": message_id}
     )
 
 

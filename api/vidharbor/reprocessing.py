@@ -6,6 +6,7 @@ from . import telemetry
 from django.db import transaction
 
 from .media_probe import InvalidVideo, ProbeTimeout, check_video
+from .db_locks import lock_job
 from .models import Attempt, Job, Outbox, Upload, Video
 from .storage import file_digest, media_lock, original_path
 
@@ -99,7 +100,7 @@ def retry_original(source):
         validate_source(video)  # Reading/hash/ffprobe are outside the short DB transaction.
         with transaction.atomic():
             video = Video.objects.select_for_update().get(pk=video.pk)
-            source = Job.objects.select_for_update().get(pk=source.pk)
+            source = lock_job(source.pk)
             if is_deleted(video.id):
                 raise RetryRejected("Видео удалено или удаляется.")
             previous = existing_retry(source)

@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "tables": [
+    "auth_group",
+    "auth_group_permissions",
+    "auth_permission",
+    "auth_user",
+    "auth_user_groups",
+    "auth_user_user_permissions",
+    "django_content_type",
+    "django_migrations",
+    "django_session",
+    "vidharbor_attempt",
+    "vidharbor_delivery",
+    "vidharbor_job",
+    "vidharbor_outbox",
+    "vidharbor_readyevent",
+    "vidharbor_receiverrow",
+    "vidharbor_sheetallocator",
+    "vidharbor_upload",
+    "vidharbor_video"
+  ],
+  "roles": {
+    "api": {
+      "auth_user": {
+        "S": true,
+        "I": true,
+        "U": [
+          "last_login",
+          "password"
+        ]
+      },
+      "django_session": {
+        "S": true,
+        "I": true,
+        "U": true,
+        "D": true
+      },
+      "upload": {
+        "S": true,
+        "I": true
+      },
+      "video": {
+        "S": true,
+        "U": [
+          "title",
+          "state",
+          "generation",
+          "published_generation",
+          "deleted_at"
+        ]
+      },
+      "job": {
+        "S": true,
+        "U": [
+          "state"
+        ]
+      },
+      "attempt": {
+        "S": true,
+        "U": [
+          "state",
+          "reason",
+          "finished_at"
+        ]
+      },
+      "readyevent": {
+        "S": [
+          "event_id",
+          "video_id"
+        ]
+      },
+      "delivery": {
+        "S": [
+          "event_id",
+          "state"
+        ],
+        "U": [
+          "state",
+          "token",
+          "lease_until",
+          "reason"
+        ]
+      }
+    },
+    "upload": {
+      "auth_user": {
+        "S": true
+      },
+      "django_session": {
+        "S": true,
+        "I": true,
+        "U": true,
+        "D": true
+      },
+      "upload": {
+        "S": true,
+        "U": [
+          "size",
+          "sha256",
+          "state",
+          "updated_at"
+        ]
+      },
+      "video": {
+        "S": true,
+        "I": true,
+        "U": [
+          "generation",
+          "state",
+          "published_generation",
+          "ready_at"
+        ]
+      },
+      "job": {
+        "S": true,
+        "I": true
+      },
+      "attempt": {
+        "S": true
+      },
+      "outbox": {
+        "S": [
+          "message_id",
+          "job_id",
+          "kind",
+          "attempt_no"
+        ],
+        "I": true
+      }
+    },
+    "worker": {
+      "job": {
+        "S": true,
+        "U": [
+          "state"
+        ]
+      },
+      "video": {
+        "S": true,
+        "U": [
+          "state",
+          "published_generation",
+          "ready_at"
+        ]
+      },
+      "attempt": {
+        "S": true,
+        "I": true,
+        "U": [
+          "state",
+          "reason",
+          "finished_at"
+        ]
+      },
+      "outbox": {
+        "I": true
+      }
+    },
+    "relay": {
+      "outbox": {
+        "S": true,
+        "U": [
+          "sent_at"
+        ]
+      },
+      "job": {
+        "S": true
+      },
+      "video": {
+        "S": true
+      }
+    },
+    "notifier": {
+      "outbox": {
+        "S": true
+      },
+      "job": {
+        "S": true
+      },
+      "video": {
+        "S": true
+      },
+      "readyevent": {
+        "S": true,
+        "I": true
+      },
+      "sheetallocator": {
+        "S": true,
+        "I": true,
+        "U": [
+          "next_row"
+        ]
+      },
+      "delivery": {
+        "S": true,
+        "I": true,
+        "U": [
+          "state",
+          "attempts",
+          "total_attempts",
+          "started_at",
+          "due_at",
+          "lease_until",
+          "token",
+          "reason"
+        ]
+      }
+    },
+    "cleanup": {
+      "upload": {
+        "S": true,
+        "U": [
+          "state",
+          "updated_at"
+        ]
+      },
+      "video": {
+        "S": true,
+        "U": [
+          "state",
+          "generation",
+          "published_generation",
+          "deleted_at"
+        ]
+      },
+      "job": {
+        "S": true,
+        "U": [
+          "state"
+        ]
+      },
+      "attempt": {
+        "S": [
+          "job_id",
+          "state"
+        ],
+        "U": [
+          "state",
+          "reason",
+          "finished_at"
+        ]
+      },
+      "readyevent": {
+        "S": [
+          "event_id",
+          "video_id"
+        ]
+      },
+      "delivery": {
+        "S": [
+          "event_id",
+          "state"
+        ],
+        "U": [
+          "state",
+          "token",
+          "lease_until",
+          "reason"
+        ]
+      }
+    },
+    "metrics": {
+      "job": {
+        "S": [
+          "id",
+          "state",
+          "generation",
+          "video_id"
+        ]
+      },
+      "video": {
+        "S": [
+          "id",
+          "state",
+          "generation"
+        ]
+      },
+      "attempt": {
+        "S": [
+          "id",
+          "state",
+          "started_at",
+          "finished_at"
+        ]
+      },
+      "outbox": {
+        "S": [
+          "kind",
+          "sent_at",
+          "due_at"
+        ]
+      },
+      "delivery": {
+        "S": [
+          "event_id",
+          "state",
+          "total_attempts"
+        ]
+      }
+    }
+  }
+}

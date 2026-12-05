@@ -26,7 +26,7 @@ jobs:
         run: |
           umask 077
           mkdir secrets
-          for name in django_secret_key postgres_password rabbitmq_password; do
+          for name in django_secret_key rabbitmq_password webhook_secret postgres_admin postgres_migrate postgres_api postgres_upload postgres_worker postgres_relay postgres_notifier postgres_cleanup postgres_metrics postgres_backup postgres_recovery postgres_compat; do
             openssl rand -hex 32 > "secrets/$name"
             chmod 0444 "secrets/$name"
           done
@@ -34,6 +34,10 @@ jobs:
       - name: Build and start Compose
         run: |
           docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example up -d --wait --wait-timeout 120 db
+          docker compose --env-file .env.example run --rm --no-deps -T db-policy prepare
+          docker compose --env-file .env.example run --rm --no-deps -T migrate
+          docker compose --env-file .env.example run --rm --no-deps -T db-policy apply
           docker compose --env-file .env.example up --build -d --wait --wait-timeout 180
 
       - name: Check page and dependency failures
