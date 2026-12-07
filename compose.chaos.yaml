@@ -1,0 +1,158 @@
+# Local-only overlay. Use project vidharbor-homework006-chaos and a fresh DB.
+x-proxied-postgres: &proxied-postgres
+  environment:
+    DJANGO_SETTINGS_MODULE: vidharbor.postgres_settings
+  volumes:
+    - &postgres-settings ./config/chaos/postgres_settings.py:/app/vidharbor/postgres_settings.py:ro
+  networks:
+    - default
+    - chaos_db
+  depends_on:
+    toxiproxy:
+      condition: service_healthy
+
+x-direct-postgres: &direct-postgres
+  networks:
+    - default
+    - chaos_db
+
+x-toxiproxy: &toxiproxy
+  profiles: [chaos]
+  image: ghcr.io/shopify/toxiproxy:2.13.0@sha256:5d3dae09bc185dcc5ff6cf43abf6062a4a720aff0c4306a471e773acdcd107aa
+  read_only: true
+
+services:
+  toxiproxy:
+    <<: *toxiproxy
+    command: ["-host=127.0.0.1", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./config/chaos/toxiproxy.json:/config/toxiproxy.json:ro
+    networks:
+      - chaos_db
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "-h", "http://127.0.0.1:8474", "inspect", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  toxiproxy-amqp:
+    <<: *toxiproxy
+    command: ["-host=127.0.0.1", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./config/chaos/toxiproxy-amqp.json:/config/toxiproxy.json:ro
+    networks:
+      - default
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "-h", "http://127.0.0.1:8474", "inspect", "relay-amqp"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  toxiproxy-webhook:
+    <<: *toxiproxy
+    profiles: [chaos-webhook]
+    command: ["-host=127.0.0.1", "-config=/config/toxiproxy.json", "-proxy-metrics"]
+    volumes:
+      - ./config/chaos/toxiproxy-webhook.json:/config/toxiproxy.json:ro
+    networks:
+      - chaos_db
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "-h", "http://127.0.0.1:8474", "inspect", "test-webhook"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  webhook-receiver:
+    profiles: [chaos-webhook]
+    image: ${COMPOSE_PROJECT_NAME}-api
+    pull_policy: never
+    command: ["python", "/lab/webhook_receiver.py", "serve"]
+    network_mode: service:toxiproxy-webhook
+    read_only: true
+    depends_on:
+      toxiproxy-webhook:
+        condition: service_healthy
+    volumes:
+      - ./config/chaos/webhook_receiver.py:/lab/webhook_receiver.py:ro
+      - webhook_receiver_data:/var/lib/vidharbor
+    secrets: [webhook_secret]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 18081), timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  webhook-sender:
+    profiles: [chaos-webhook-send]
+    image: ${COMPOSE_PROJECT_NAME}-api
+    pull_policy: never
+    entrypoint: ["python", "/lab/webhook_sender.py"]
+    network_mode: service:toxiproxy-webhook
+    environment:
+      DB_NAME: ${VIDHARBOR_DB_NAME:-vidharbor}
+      DB_USER: vh_notifier
+      RABBITMQ_USER: ${VIDHARBOR_RABBITMQ_USER:-vidharbor}
+    volumes:
+      - ./api/vidharbor/notifications.py:/app/vidharbor/notifications.py:ro
+      - ./api/vidharbor/management/commands/notify_ready.py:/app/vidharbor/management/commands/notify_ready.py:ro
+      - ./config/chaos/webhook_sender.py:/lab/webhook_sender.py:ro
+      - journal_data:/var/lib/vidharbor-journal
+    secrets:
+      - django_secret_key
+      - rabbitmq_password
+      - {source: postgres_notifier, target: postgres_password}
+      - webhook_secret
+    depends_on:
+      toxiproxy-webhook:
+        condition: service_healthy
+      webhook-receiver:
+        condition: service_healthy
+
+  proxy-check:
+    profiles: [chaos-check]
+    image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+    network_mode: service:toxiproxy
+    read_only: true
+    command: ["wget", "-Y", "off", "-q", "-T", "3", "-O", "-", "http://127.0.0.1:8474/proxies/postgres"]
+
+  db:
+    networks:
+      - chaos_db
+
+  migrate: *direct-postgres
+  db-policy: *direct-postgres
+  db-backup: *direct-postgres
+  db-recovery: *direct-postgres
+  db-dump: *direct-postgres
+  db-import: *direct-postgres
+  cleanup: *direct-postgres
+
+  api: *proxied-postgres
+  upload: *proxied-postgres
+  relay:
+    <<: *proxied-postgres
+    environment:
+      DJANGO_SETTINGS_MODULE: vidharbor.relay_chaos_settings
+    volumes:
+      - *postgres-settings
+      - ./config/chaos/relay_chaos_settings.py:/app/vidharbor/relay_chaos_settings.py:ro
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+      toxiproxy-amqp:
+        condition: service_healthy
+  worker: *proxied-postgres
+  metrics: *proxied-postgres
+
+networks:
+  chaos_db:
+    internal: true
+
+volumes:
+  webhook_receiver_data:

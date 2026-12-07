@@ -63,10 +63,12 @@ def eligible(video, event):
             and not journal.is_deleted(video.id))
 
 
-def attach_existing_ready():
+def attach_existing_ready(*, only_event_id=None):
     """Attach to the exact committed S04 event; never regenerate its ID/data."""
     ids = Outbox.objects.filter(kind="video.ready", ready_snapshot__isnull=True,
         job__video__state=Video.State.READY, job__generation=F("job__video__generation"))
+    if only_event_id is not None:
+        ids = ids.filter(pk=only_event_id)
     attached = 0
     for event_id in list(ids.order_by("due_at").values_list("pk", flat=True)[:100]):
         source = Outbox.objects.select_related("job").get(pk=event_id)
@@ -242,13 +244,16 @@ class Webhook:
             return "retry", "transport_error", 0
 
 
-def run_once(webhook, now=None):
+def run_once(webhook, now=None, *, only_event_id=None):
     now = now or timezone.now()
     # Snapshot enumeration avoids holding locks across HTTP. claim rechecks everything.
-    ids = Delivery.objects.filter(
+    due = Delivery.objects.filter(
         Q(state=Delivery.State.PENDING, due_at__lte=now)
         | Q(state=Delivery.State.SENDING, lease_until__lte=now)
-    ).order_by("due_at").values_list("pk", flat=True)[:100]
+    )
+    if only_event_id is not None:
+        due = due.filter(pk=only_event_id)
+    ids = due.order_by("due_at").values_list("pk", flat=True)[:100]
     for event_id in list(ids):
         delivery = claim(event_id, now)
         if delivery is not None:

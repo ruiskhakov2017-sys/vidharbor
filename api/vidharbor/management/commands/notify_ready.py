@@ -1,5 +1,7 @@
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections
@@ -17,6 +19,7 @@ class Command(BaseCommand):
         parser.add_argument("--allow-host", action="append", default=[])
         parser.add_argument("--secret-file", default="/run/secrets/webhook_secret")
         parser.add_argument("--allow-test-loopback", action="store_true")
+        parser.add_argument("--only-test-event", type=UUID, help="Limit the isolated chaos notifier to one event.")
         parser.add_argument("--once", action="store_true")
         parser.add_argument("--retry", help="Manually retry a blocked/exhausted event UUID.")
 
@@ -24,6 +27,12 @@ class Command(BaseCommand):
         from django.conf import settings
         if settings.RESTORE_MODE:
             raise CommandError("Restore mode: notifier is paused")
+        only_event_id = options["only_test_event"]
+        if only_event_id is not None and (
+            not options["allow_test_loopback"] or settings.DATABASES["default"]["NAME"] != "vidharbor_chaos"
+            or options["retry"]
+        ):
+            raise CommandError("Selecting one test event requires the local chaos notifier.")
         if options["retry"]:
             try:
                 retry_manually(options["retry"])
@@ -32,6 +41,10 @@ class Command(BaseCommand):
             self.stdout.write("Delivery scheduled with the existing event ID and row.")
             return
         try:
+            if only_event_id is not None:
+                destination = urlsplit(options["url"] or "")
+                if destination.scheme != "http" or destination.hostname != "127.0.0.1":
+                    raise CommandError("A selected test event may only be sent to the local loopback receiver.")
             secret = Path(options["secret_file"]).read_bytes().strip()
             webhook = Webhook(options["url"] or "", options["allow_host"], secret,
                               allow_test_loopback=options["allow_test_loopback"])
@@ -40,10 +53,13 @@ class Command(BaseCommand):
         while True:
             metrics.start_component_server()
             close_old_connections()
-            attach_existing_ready()
-            for event_id in ReadyEvent.objects.filter(delivery__isnull=True).values_list("pk", flat=True)[:100]:
+            attach_existing_ready(only_event_id=only_event_id)
+            unqueued = ReadyEvent.objects.filter(delivery__isnull=True)
+            if only_event_id is not None:
+                unqueued = unqueued.filter(pk=only_event_id)
+            for event_id in unqueued.values_list("pk", flat=True)[:100]:
                 enqueue_existing(event_id)
-            worked = run_once(webhook)
+            worked = run_once(webhook, only_event_id=only_event_id)
             metrics.tick(True)
             if options["once"]:
                 return

@@ -11,7 +11,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from django.contrib.auth import get_user_model
-from django.core.management import call_command
+from django.conf import settings
+from django.core.management import CommandError, call_command
 from django.db import close_old_connections, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
@@ -205,6 +206,26 @@ class NotificationTests(TransactionTestCase):
                          secret_file=secret_file.name, allow_test_loopback=True, once=True)
         self.assertEqual(Delivery.objects.get(pk=self.event.pk).state, "WRITTEN")
         self.assertEqual(ReadyEvent.objects.count(), 1)
+
+    def test_scoped_run_does_not_claim_earlier_delivery(self):
+        upload = Upload.objects.create(owner=self.video.owner, title="Other", expected_size=1)
+        video = Video.objects.create(upload=upload, owner=upload.owner, title="Other", state="READY")
+        event_id = uuid.uuid4()
+        payload = dict(self.payload, event_id=str(event_id), video_id=str(video.pk), title="Other", sheet_row=3)
+        ReadyEvent.objects.create(event_id=event_id, video=video, generation=1, sheet_row=3, payload=payload)
+        other = enqueue_existing(event_id)
+        Delivery.objects.filter(pk=other.pk).update(due_at=self.now - timedelta(seconds=1))
+
+        self.assertTrue(run_once(self.start_receiver(), self.now, only_event_id=self.event.pk))
+        self.assertEqual(self.refresh().state, Delivery.State.WRITTEN)
+        other.refresh_from_db()
+        self.assertEqual((other.state, other.attempts), (Delivery.State.PENDING, 0))
+
+    def test_scoped_command_rejects_external_destination(self):
+        with patch.dict(settings.DATABASES["default"], {"NAME": "vidharbor_chaos"}):
+            with self.assertRaisesMessage(CommandError, "local loopback receiver"):
+                call_command("notify_ready", url="https://example.invalid/video-ready", allow_host=["example.invalid"],
+                             allow_test_loopback=True, only_test_event=self.event.pk, once=True)
 
     def start_receiver(self):
         server = receiver(self.secret, ("127.0.0.1", 0))
